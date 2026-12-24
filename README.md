@@ -95,7 +95,7 @@ approval:
 
 ## The weekly loop
 
-Run from the repo root with Chrome (CDP) + classic Outlook open. `--week` accepts any date in the target week and **defaults to the previous (just-completed) week** — the one you've just worked and are submitting — so a bare command does the right thing on Monday. Pass `--week <date>` for any other week. (Damia's "current period" is the week *about to start*; you submit the one that just ended.)
+Run from the repo root with Chrome (CDP) + classic Outlook open. `--week` accepts any date in the target week and **defaults to the week you've just finished**: normally the previous one, so a bare command does the right thing on Monday (see [finishing a week early](#finishing-a-week-early) for the exception). Pass `--week <date>` for any other week. (Damia's "current period" is the week *about to start*; you submit the one that just ended.)
 
 | # | Command | What it does |
 |---|---------|--------------|
@@ -128,6 +128,17 @@ State is derived from the cache + submissions, so after `hydrate`/`draft`/`watch
 4. **After your manager replies:** `uv run damia-bot watch` → generates the proof and flips the week to APPROVED. (Check the proof under `…\damia-timesheet-bot\proofs\`.)
 5. **Attach:** `uv run damia-bot attach-proof --week <date>` → proof attached + draft saved.
 6. **Submit** the timesheet to the agency yourself.
+
+### Finishing a week early
+
+If the rest of the week is off (leave in `config.yml`, bank holidays, or both), the week is ready the day after your last worked day; there is no need to wait for Monday. Add the leave, **restart `poll`** (it reads the config once, at startup), and it fills the remaining days with 0 and drafts the approval email with a sentence saying why it is early:
+
+```yaml
+leave:
+  - {start: 2026-12-24, end: 2026-12-31, type: annual}
+```
+
+By hand it is just `damia-bot draft`. Check first with `damia-bot plan`. The email names the type of leave but never your `note:`.
 
 ### Re-doing or removing a draft
 

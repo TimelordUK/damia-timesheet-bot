@@ -126,26 +126,32 @@ def hydrate(
     return sorted([*kept.values(), *records], key=lambda r: r.week_start)
 
 
-def _derive_actions(records: list[WeekRecord], *, today: date | None = None) -> list[dict]:
+def _all_targets(today: date | None, extra: list[date] | None) -> set[date]:
+    """The last completed week, plus any the caller knows are ready early."""
+    return {sunday_of(today or date.today()) - timedelta(days=7), *(extra or ())}
+
+
+def _derive_actions(records: list[WeekRecord], *, today: date | None = None,
+                    target_weeks: list[date] | None = None) -> list[dict]:
     """The 'what do I still owe?' list. Pure function over the records.
 
-    The actionable week is the last COMPLETED one (`sunday_of(today) - 7`), matching the poll
-    loop's `target_week`. The in-progress week is deliberately silent: you cannot fill or submit
-    days that have not happened yet, and nagging about it every tick from Sunday onwards buried
-    the real signal — the previous week still needing work.
+    The actionable weeks are the last COMPLETED one (`sunday_of(today) - 7`) plus any extra
+    `target_weeks`, i.e. the current week once the rest of it is booked off. Otherwise the
+    in-progress week is deliberately silent: you cannot fill or submit days that have not happened
+    yet, and nagging about it every tick from Sunday onwards buried the real signal — the previous
+    week still needing work.
     """
     actions: list[dict] = []
     if not records:
         return actions
-    target_week = sunday_of(today or date.today()) - timedelta(days=7)
-    # Anything at or before the target is fair game; later weeks are still in progress.
-    settled = [r for r in records if r.week_start <= target_week]
-    if not settled:
-        return actions
-    target = next((r for r in settled if r.week_start == target_week), None)
+    target_set = _all_targets(today, target_weeks)
+    # Anything at or before the newest target is fair game; later weeks are still in progress.
+    settled = [r for r in records if r.week_start <= max(target_set)]
+    targets = [r for r in settled if r.week_start in target_set]
 
     for r in settled:
-        if r.status.lower() in ("draft", "rejected") and r.total_units > 0 and r is not target:
+        if r.status.lower() in ("draft", "rejected") and r.total_units > 0 \
+                and r.week_start not in target_set:
             actions.append({
                 "kind": "unsubmitted_filled_week",
                 "week": r.week_start.isoformat(),
@@ -153,7 +159,9 @@ def _derive_actions(records: list[WeekRecord], *, today: date | None = None) -> 
                            f"{r.status} — not submitted.",
             })
 
-    if target is not None and target.status.lower() in ("draft", "rejected"):
+    for target in targets:
+        if target.status.lower() not in ("draft", "rejected"):
+            continue
         if target.total_units == 0:
             actions.append({
                 "kind": "current_week_empty",
@@ -188,6 +196,7 @@ def build_view(
     now: datetime | None = None,
     bot: dict | None = None,
     today: date | None = None,
+    target_weeks: list[date] | None = None,
 ) -> dict:
     rate = config.day_rate
     submissions = submissions or {}
@@ -246,11 +255,11 @@ def build_view(
         })
 
     # 'focus' = the most recent week still needing a human — the "Now" tab. Restricted to weeks
-    # at or before the target (last COMPLETED week): the in-progress week is always empty and so
+    # at or before the newest target (see _derive_actions): a week in progress is always empty and so
     # always NEEDS_FILLING, which otherwise wins `reversed()` every time and pins the Now tab to
     # a week whose days have not happened yet. Same rule as _derive_actions.
-    target_week = sunday_of(today or date.today()) - timedelta(days=7)
-    settled = [w for w in weeks if date.fromisoformat(w["week_start"]) <= target_week]
+    target_set = _all_targets(today, target_weeks)
+    settled = [w for w in weeks if date.fromisoformat(w["week_start"]) <= max(target_set)]
     focus = None
     for w in reversed(settled):
         if WeekState(w["state"]).needs_human:
@@ -279,7 +288,8 @@ def build_view(
         },
         "weeks": weeks,
         "focus": focus["week_start"] if focus else None,
-        "actions": _derive_actions(records, today=today),
+        "target_weeks": [w.isoformat() for w in sorted(target_set)],
+        "actions": _derive_actions(records, today=today, target_weeks=target_weeks),
     }
     # The bot runtime block (last tick, health, messages) is produced by the poll loop and passed
     # in; when build_view runs outside the loop (status/hydrate/tui) it's simply absent.

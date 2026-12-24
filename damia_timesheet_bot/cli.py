@@ -32,8 +32,15 @@ from .core.hydrate import build_view, hydrate, write_view
 from .core.models import Day, Submission, SubmissionStatus, Week, WeekRecord
 from .core.paths import DataPaths
 from .core.tracking import new_tracking_id
-from .core.weekplan import approval_body_html, approval_subject, build_week_plan, sunday_of
+from .core.weekplan import (
+    approval_body_html,
+    approval_subject,
+    build_week_plan,
+    early_submission_note,
+    sunday_of,
+)
 from .runner import (
+    current_targets,
     locate_proof,
     navigate_decide_fill,
     run_attach,
@@ -68,7 +75,8 @@ def cmd_hydrate(args: argparse.Namespace) -> int:
 
     CsvWeekCache(paths.csv_path).write(records)
     subs, billable = _state_inputs(paths, config, records)
-    view = build_view(records, config, paths, submissions=subs, billable_by_week=billable)
+    view = build_view(records, config, paths, submissions=subs, billable_by_week=billable,
+                      target_weeks=current_targets(paths, config))
     write_view(view, paths.view_json)
 
     s = view["stats"]
@@ -94,13 +102,14 @@ def cmd_view(args: argparse.Namespace) -> int:
     return 0
 
 
-def _target_week(args: argparse.Namespace) -> date:
+def _target_week(args: argparse.Namespace, paths: DataPaths) -> date:
     """The week a command operates on. `--week` accepts any date in the target week; with no
-    --week we default to the PREVIOUS (just-completed) week — the one you've just worked and
-    are submitting — not the current in-progress week."""
+    --week we default to the week you've just finished working: the PREVIOUS one, or the current
+    one once the rest of it is booked off (see `target_weeks`)."""
     if args.week:
         return sunday_of(date.fromisoformat(args.week))
-    return sunday_of(date.today()) - timedelta(days=7)
+    config, _ = load_or_scaffold(paths.config_file)
+    return current_targets(paths, config)[-1]
 
 
 def _state_inputs(paths: DataPaths, config, records: list):
@@ -125,7 +134,8 @@ def _rebuild_view(paths: DataPaths, config) -> dict | None:
     if not records:
         return None
     subs, billable = _state_inputs(paths, config, records)
-    view = build_view(records, config, paths, submissions=subs, billable_by_week=billable)
+    view = build_view(records, config, paths, submissions=subs, billable_by_week=billable,
+                      target_weeks=current_targets(paths, config))
     write_view(view, paths.view_json)
     return view
 
@@ -199,7 +209,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
         return 2
     holidays = UkGovUkHolidayProvider(cache_dir=paths.root / "holidays")
 
-    week_start = _target_week(args)
+    week_start = _target_week(args, paths)
     plan = build_week_plan(week_start, holidays, leave)
 
     # Portal truth (cached) + email-side overlay — both read-only local files.
@@ -229,6 +239,8 @@ def cmd_plan(args: argparse.Namespace) -> int:
     if decision.kind is DecisionKind.READY_TO_DRAFT:
         subj = approval_subject(plan, new_tracking_id(date.today()))
         print(f"\n  would draft subject:\n    {subj}")
+        if note := early_submission_note(plan, date.today()):
+            print(f"  with note:\n    {note}")
     return 0
 
 
@@ -248,7 +260,7 @@ def cmd_fill_draft(args: argparse.Namespace) -> int:
         return 2
     holidays = UkGovUkHolidayProvider(cache_dir=paths.root / "holidays")
 
-    week_start = _target_week(args)
+    week_start = _target_week(args, paths)
     plan = build_week_plan(week_start, holidays, leave)
     submission = JsonSubmissionStore(paths.submissions_json).get_by_week(week_start)
 
@@ -289,7 +301,7 @@ def cmd_draft(args: argparse.Namespace) -> int:
         return 2
 
     holidays = UkGovUkHolidayProvider(cache_dir=paths.root / "holidays")
-    week_start = _target_week(args)
+    week_start = _target_week(args, paths)
     plan = build_week_plan(week_start, holidays, leave)
     store = JsonSubmissionStore(paths.submissions_json)
     submission = store.get_by_week(week_start)
@@ -317,7 +329,7 @@ def cmd_attach_proof(args: argparse.Namespace) -> int:
         print(f"Config error: {e}", file=sys.stderr)
         return 2
 
-    week_start = _target_week(args)
+    week_start = _target_week(args, paths)
     store = JsonSubmissionStore(paths.submissions_json)
     sub = store.get_by_week(week_start)
 
@@ -373,7 +385,7 @@ def cmd_attach_debug(args: argparse.Namespace) -> int:
     matches, and tries to fetch the first candidate — reporting HTTP status + bytes. Downloads
     nothing. Use on the box where attachments come out empty (e.g. the work portal)."""
     paths = DataPaths.resolve(args.data_dir)
-    week_start = _target_week(args)
+    week_start = _target_week(args, paths)
     with DamiaTimesheetDriver(cdp_url=args.cdp_url).attached() as drv:
         drv.navigate_to_week(week_start)
         landed = drv.current_week_range()[0]
@@ -441,7 +453,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
     _AGENCY_TERMINAL = {"approved", "submitted", "rejected"}
 
     if args.week:
-        target = _target_week(args)
+        target = _target_week(args, paths)
         one = store.get_by_week(target)
         if one is None:
             print(f"No submission recorded for {target}.")
@@ -525,7 +537,7 @@ def cmd_reconcile(args: argparse.Namespace) -> int:
     ledger id to match. Use --dry-run to preview without changing anything."""
     paths = DataPaths.resolve(args.data_dir)
     store = JsonSubmissionStore(paths.submissions_json)
-    target = _target_week(args)
+    target = _target_week(args, paths)
     sub = store.get_by_week(target)
     if sub is None:
         print(f"No submission recorded for {target}.")
@@ -621,12 +633,12 @@ def main(argv: list[str] | None = None) -> int:
     st.set_defaults(func=cmd_status)
 
     pl = sub.add_parser("plan", help="Show the planned week (leave + bank holidays); no I/O.")
-    pl.add_argument("--week", help="Any date (YYYY-MM-DD) in the target week. Default: the previous (just-worked) week.")
+    pl.add_argument("--week", help="Any date (YYYY-MM-DD) in the target week. Default: the week you've just finished.")
     pl.set_defaults(func=cmd_plan)
 
     fd = sub.add_parser("fill-draft",
                         help="Fill a week per the plan and Save draft (never submits).")
-    fd.add_argument("--week", help="Any date (YYYY-MM-DD) in the target week. Default: the previous (just-worked) week.")
+    fd.add_argument("--week", help="Any date (YYYY-MM-DD) in the target week. Default: the week you've just finished.")
     fd.add_argument("--cdp-url", default=DEFAULT_CDP_URL)
     fd.add_argument("--dry-run", action="store_true",
                     help="Read + decide only; make no changes.")
@@ -634,7 +646,7 @@ def main(argv: list[str] | None = None) -> int:
 
     dr = sub.add_parser("draft",
                         help="Fill the week + draft the approval email in Outlook (never sends).")
-    dr.add_argument("--week", help="Any date (YYYY-MM-DD) in the target week. Default: the previous (just-worked) week.")
+    dr.add_argument("--week", help="Any date (YYYY-MM-DD) in the target week. Default: the week you've just finished.")
     dr.add_argument("--cdp-url", default=DEFAULT_CDP_URL)
     dr.add_argument("--dry-run", action="store_true",
                     help="Fill + screenshot + show the email, but don't touch Outlook.")
@@ -644,7 +656,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ap = sub.add_parser("attach-proof",
                         help="Upload a week's approval-proof PNG to Damia Attachments (no submit).")
-    ap.add_argument("--week", help="Any date (YYYY-MM-DD) in the target week. Default: the previous (just-worked) week.")
+    ap.add_argument("--week", help="Any date (YYYY-MM-DD) in the target week. Default: the week you've just finished.")
     ap.add_argument("--file", help="Attach this file instead of the week's approval proof.")
     ap.add_argument("--cdp-url", default=DEFAULT_CDP_URL)
     ap.add_argument("--dry-run", action="store_true", help="Locate + report only; upload nothing.")
@@ -677,7 +689,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="Repair a week's ledger tracking id to the one actually sent (matches "
                              "the email by its subject date-range).")
     rc.add_argument("--week", help="Any date (YYYY-MM-DD) in the target week. "
-                                   "Default: the previous (just-worked) week.")
+                                   "Default: the week you've just finished.")
     rc.add_argument("--dry-run", action="store_true",
                     help="Find + report only; don't rewrite the ledger.")
     rc.set_defaults(func=cmd_reconcile)
@@ -689,7 +701,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ad = sub.add_parser("attach-debug",
                         help="Read-only: dump a week's Attachments panel DOM + test-fetch (diagnose empty folders).")
-    ad.add_argument("--week", help="Any date (YYYY-MM-DD) in the target week. Default: the previous week.")
+    ad.add_argument("--week", help="Any date (YYYY-MM-DD) in the target week. Default: the week you've just finished.")
     ad.add_argument("--cdp-url", default=DEFAULT_CDP_URL)
     ad.set_defaults(func=cmd_attach_debug)
 
@@ -707,7 +719,11 @@ def main(argv: list[str] | None = None) -> int:
     po.set_defaults(func=cmd_poll)
 
     args = p.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except ConfigError as e:
+        print(f"Config error: {e}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
