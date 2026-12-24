@@ -32,8 +32,9 @@ _QUOTE_MARKERS = (
 
 # Courtesies that say nothing about the timesheet, removed before counting words. Only whole known
 # phrases go, so any real remark alongside one still counts.
-_OCCASION = (r"(?:christmas|xmas|new year|holidays?|holiday season|festive season|easter|break|"
-             r"weekend|evening|day|one|time)")
+_OCCASION_WORD = (r"(?:christmas|xmas|new year|bank holiday|holidays?|holiday season|festive season|"
+                  r"easter|break|weekend|evening|day|one|time)")
+_OCCASION = rf"{_OCCASION_WORD}(?:\s+{_OCCASION_WORD})*"      # "bank holiday weekend"
 _PLEASANTRIES = re.compile(
     r"\b(?:"
     r"(?:and\s+|&\s*)?(?:(?:wishing you|have)\s+)?(?:an?\s+)?"
@@ -53,6 +54,7 @@ _NEGATIONS = frozenset({"no", "not", "never", "cannot", "can't", "cant", "don't"
 class ApprovalConfig:
     keywords: tuple[str, ...] = _DEFAULT_KEYWORDS
     max_words: int = _DEFAULT_MAX_WORDS
+    ignore_phrases: tuple[str, ...] = ()    # the contractor's additions to _PLEASANTRIES
 
     @classmethod
     def from_dict(cls, data: dict | None) -> "ApprovalConfig":
@@ -64,7 +66,11 @@ class ApprovalConfig:
             max_words = max(1, int(mw))
         except (TypeError, ValueError):
             max_words = _DEFAULT_MAX_WORDS
-        return cls(keywords=keywords, max_words=max_words)
+        phrases = data.get("ignore_phrases") or []
+        if isinstance(phrases, str):            # a lone phrase written without the list brackets
+            phrases = [phrases]
+        ignore = tuple(p for p in (_straighten(str(x)).strip() for x in phrases) if p)
+        return cls(keywords=keywords, max_words=max_words, ignore_phrases=ignore)
 
 
 class ReplyKind(str, Enum):
@@ -95,6 +101,18 @@ def extract_new_text(body: str) -> str:
     return "\n".join(lines).strip()
 
 
+def _straighten(text: str) -> str:
+    return text.replace("\u2019", "'")     # Outlook's curly apostrophe
+
+
+def _without_courtesies(text: str, cfg: ApprovalConfig) -> str:
+    """Drop the configured phrases (longest first, any case or spacing), then the built-in ones."""
+    for phrase in sorted(cfg.ignore_phrases, key=len, reverse=True):
+        pattern = r"\s+".join(re.escape(w) for w in phrase.split())
+        text = re.sub(rf"(?<!\w){pattern}(?!\w)", " ", text, flags=re.I)
+    return _PLEASANTRIES.sub(" ", text)
+
+
 def _words(text: str) -> list[str]:
     # Keep letters only; drop punctuation/emoji/signatures-ish noise.
     return [w for w in re.findall(r"[a-zA-Z']+", text.lower()) if w]
@@ -104,13 +122,11 @@ def classify_reply(new_text: str, cfg: ApprovalConfig | None = None) -> ReplyVer
     """Classify the already-extracted NEW reply text. Use extract_new_text() first on a raw
     body. Conservative: only short, keyword-bearing replies are approvals."""
     cfg = cfg or ApprovalConfig()
-    cleaned = (new_text or "").strip()
-    cleaned = cleaned.replace("\u2019", "'")   # Outlook's curly apostrophe
-
+    cleaned = _straighten(new_text or "").strip()
     if not _words(cleaned):
         return ReplyVerdict(ReplyKind.EMPTY, cleaned, 0,
                             "no text above the quoted message — can't confirm approval.")
-    words = _words(_PLEASANTRIES.sub(" ", cleaned))
+    words = _words(_without_courtesies(cleaned, cfg))
     if "?" in cleaned or _NEGATIONS.intersection(words):
         return ReplyVerdict(ReplyKind.QUERY, cleaned, len(words),
                             "reply asks a question or says no — treat as a query.")

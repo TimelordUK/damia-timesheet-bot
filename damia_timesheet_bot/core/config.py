@@ -48,6 +48,9 @@ leave: []
 approval:
   keywords: [approved, approve, approval, ok, okay, yes, agreed, confirmed, fine]
   max_words: 2
+  # Extra courtesies to ignore, on top of the built-in greetings. These never approve anything by
+  # themselves: the reply still needs one of the keywords.
+  # ignore_phrases: ["see you monday", "happy diwali"]
 
 # Optional: contract periods (for revenue grouping / sanity checks). Rate may change per job.
 # job_periods:
