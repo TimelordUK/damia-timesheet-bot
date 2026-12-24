@@ -90,6 +90,9 @@ leave: []
 approval:
   keywords: [approved, approve, approval, ok, okay, yes, agreed, confirmed, fine]
   max_words: 2
+  # Extra courtesies to ignore (they never approve by themselves). If a reply is flagged because
+  # of one, add it here and restart `poll`: the week is re-read and moves on.
+  ignore_phrases: ["see you monday", "happy diwali"]
 ```
 
 ---

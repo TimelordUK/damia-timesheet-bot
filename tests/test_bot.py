@@ -622,3 +622,28 @@ def test_a_flagged_week_recovers_only_on_an_approval(tmp_path, body, expected):
                          approval_cfg=ApprovalConfig(), portal_status={}, cdp_url=None)
     assert store.get_by_week(_XMAS_WK).status is expected
     assert res.changed is (expected is SubmissionStatus.APPROVED)
+
+
+_IGNORING = ApprovalConfig.from_dict({"ignore_phrases": ["See you Monday", "that's  all"]})
+
+
+@pytest.mark.parametrize("text", [
+    "Approved. see  you\nMonday!", "Approved, that\u2019s all. Merry Christmas",
+    "Approved. Have a good bank holiday weekend",
+])
+def test_configured_phrases_are_ignored_as_well_as_the_built_in_ones(text):
+    assert classify_reply(text, _IGNORING).is_approval
+
+
+@pytest.mark.parametrize("text", [
+    "See you Monday", "Not approved. See you Monday", "Approved? See you Monday",
+    "Approved. See you Mondays from now on",
+])
+def test_configured_phrases_never_approve_by_themselves(text):
+    assert not classify_reply(text, _IGNORING).is_approval
+
+
+def test_ignore_phrases_config_forms():
+    assert ApprovalConfig.from_dict({"ignore_phrases": "see you"}).ignore_phrases == ("see you",)
+    assert ApprovalConfig.from_dict({"ignore_phrases": None}).ignore_phrases == ()
+    assert not classify_reply("Approved. See you Monday").is_approval       # not built in
