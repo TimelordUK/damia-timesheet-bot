@@ -482,3 +482,87 @@ def test_board_starts_and_reports_a_live_check(tmp_path, monkeypatch):
             await pilot.pause()
             assert app.live_health["outlook"]["ok"]
     asyncio.run(go())
+
+
+# --- finishing a week early ------------------------------------------------
+
+from damia_timesheet_bot.adapters.leave.config_ledger import ConfigLeaveProvider
+from damia_timesheet_bot.core.models import Holiday
+from damia_timesheet_bot.core.weekplan import (
+    approval_body_html, build_week_plan, early_submission_note, target_weeks)
+
+_XMAS_WK, _PREV_WK = date(2026, 12, 20), date(2026, 12, 13)
+_XMAS_LEAVE = {"start": "2026-12-24", "end": "2026-12-31", "note": "private reason"}
+
+
+class _Hols:
+    DAYS = {date(2026, 12, 25): "Christmas Day", date(2026, 12, 28): "Boxing Day"}
+
+    def is_holiday(self, day): return day in self.DAYS
+
+    def holidays_in_range(self, start, end):
+        return [Holiday(d, t, "x") for d, t in self.DAYS.items() if start <= d <= end]
+
+
+def _leave(*entries):
+    return ConfigLeaveProvider.from_config(Config(name="T", day_rate=1.0, leave=list(entries)))
+
+
+def _targets(day, *entries):
+    return target_weeks(date(2026, 12, day), _Hols(), _leave(*entries))
+
+
+def test_week_is_ready_the_day_after_its_last_worked_day():
+    assert _targets(23, _XMAS_LEAVE) == [_PREV_WK]              # still working today
+    assert _targets(24, _XMAS_LEAVE) == [_PREV_WK, _XMAS_WK]
+
+
+def test_without_the_leave_entry_the_24th_is_a_working_day():
+    assert _targets(24) == [_PREV_WK]
+    assert _targets(25) == [_PREV_WK, _XMAS_WK]                 # bank holiday alone is enough
+
+
+def test_a_normal_week_is_not_ready_on_saturday():
+    assert _targets(19) == [date(2026, 12, 6)]
+
+
+def test_leave_midweek_does_not_finish_the_week():
+    assert _targets(16, {"date": "2026-12-16"}) == [date(2026, 12, 6)]
+
+
+def test_a_week_with_no_worked_days_is_never_early():
+    assert target_weeks(date(2026, 12, 30), _Hols(),
+                        _leave({"start": "2026-12-28", "end": "2027-01-01"})) == [_XMAS_WK]
+
+
+def test_early_note_names_the_days_but_not_the_private_note():
+    plan = build_week_plan(_XMAS_WK, _Hols(), _leave(_XMAS_LEAVE))
+    assert plan.day_units == (0, 1, 1, 1, 0, 0, 0)
+    note = early_submission_note(plan, date(2026, 12, 24))
+    assert "Thursday 24/12/2026 (annual leave), Friday 25/12/2026 (Christmas Day)" in note
+    assert "private" not in note
+    assert note in approval_body_html(plan, "T", "cid", note=note)
+    assert early_submission_note(plan, date(2026, 12, 28)) == ""    # drafted on Monday as usual
+
+
+def test_an_early_week_takes_the_focus_without_hiding_the_previous_one():
+    recs = [_rec("2026-12-13", 0, "Draft"), _rec("2026-12-20", 0, "Draft")]
+    kw = dict(now=datetime(2026, 12, 24, 9), today=date(2026, 12, 24))
+    cfg, paths = Config(name="T", day_rate=1.0), DataPaths(root=Path("unused"))
+    early = build_view(recs, cfg, paths, target_weeks=[_PREV_WK, _XMAS_WK], **kw)
+    assert early["focus"] == "2026-12-20"
+    assert [a["week"] for a in early["actions"]] == ["2026-12-13", "2026-12-20"]
+    assert build_view(recs, cfg, paths, **kw)["focus"] == "2026-12-13"
+
+
+def test_the_board_keeps_an_early_week_from_the_written_view(tmp_path):
+    """compute_view falls back to the written view on any error, so check it really recomputed."""
+    import json
+    paths = _paths(tmp_path)
+    paths.ensure_cache()
+    paths.config_file.write_text("name: T\nday_rate: 1\n", encoding="utf-8")
+    CsvWeekCache(paths.csv_path).write([_rec("2026-12-20", 0, "Draft")])
+    paths.view_json.write_text(json.dumps({"target_weeks": ["2026-12-20"]}), encoding="utf-8")
+    view = tui.compute_view(paths)
+    assert view["focus"] == "2026-12-20"
+    assert "2026-12-20" in view["target_weeks"]

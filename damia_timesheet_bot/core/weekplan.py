@@ -68,6 +68,46 @@ def build_week_plan(
     )
 
 
+def trailing_days_off(plan: WeekPlan) -> tuple[ExcludedDay, ...]:
+    """The weekdays off after the week's last worked day. Empty if Friday is worked, and for a week
+    with no worked days at all."""
+    if not plan.worked_dates:
+        return ()
+    return tuple(e for e in plan.excluded if e.date > plan.worked_dates[-1])
+
+
+def target_weeks(today: date, holidays: "HolidayProvider", leave: "LeaveProvider") -> list[date]:
+    """The weeks whose timesheet can be done now, oldest first: always the last completed week,
+    plus the current one once its last worked day is behind us and the rest of it is booked off
+    (leave or bank holiday). A normal week, worked to Friday, still waits until it is over."""
+    this_week = sunday_of(today)
+    weeks = [this_week - timedelta(days=7)]
+    plan = build_week_plan(this_week, holidays, leave)
+    if trailing_days_off(plan) and today > plan.worked_dates[-1]:
+        weeks.append(this_week)
+    return weeks
+
+
+def early_submission_note(plan: WeekPlan, today: date) -> str:
+    """The sentence telling the approver why a week arrives before it has ended, or "" if it isn't
+    early. Leave is named by type only: the ledger's free-text note is private."""
+    off = trailing_days_off(plan)
+    if not off or today > plan.week_end:
+        return ""
+    days = ", ".join(
+        f"{e.date.strftime('%A')} {_dmy(e.date)} "
+        f"({e.label if e.kind == DayKind.BANK_HOLIDAY else _LEAVE_WORDING[e.kind]})" for e in off)
+    return (f"I am submitting this week early as I have no further working days in it. "
+            f"Entered as 0: {days}.")
+
+
+_LEAVE_WORDING = {
+    DayKind.ANNUAL_LEAVE: "annual leave",
+    DayKind.SICK: "sick leave",
+    DayKind.NOT_WORKED: "unpaid leave",
+}
+
+
 def approval_subject(plan: WeekPlan, tracking_id: str) -> str:
     """Render the approval-request subject in the real Damia grammar:
 
@@ -94,7 +134,7 @@ _EMAIL_IMG_MAX_W = 680
 
 
 def approval_body_html(plan: WeekPlan, contractor_name: str, cid: str,
-                       img_width: int | None = None) -> str:
+                       img_width: int | None = None, note: str = "") -> str:
     """The approval-request email body, with the timesheet screenshot referenced inline by
     content-id (`cid`). Pure text; the email adapter attaches the actual image under that cid.
 
@@ -118,7 +158,8 @@ def approval_body_html(plan: WeekPlan, contractor_name: str, cid: str,
         f"<p>Please could you approve my timesheet for "
         f"<b>{_dmy(plan.week_start)} &#8211; {_dmy(plan.week_end)}</b> &#8211; "
         f"<b>{n} {day_word}</b>{excl}.</p>"
-        "<p>Screenshot for reference:</p>"
+        + (f"<p>{note}</p>" if note else "")
+        + "<p>Screenshot for reference:</p>"
         f"<p>{img}</p>"
         f"<p>Thanks,<br>{contractor_name}</p>"
         "</div>"

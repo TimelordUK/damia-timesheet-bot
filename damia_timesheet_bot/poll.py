@@ -42,7 +42,7 @@ from .core.hydrate import build_view, hydrate, write_view
 from .core.paths import DataPaths
 from .core.state import reconcile_week_state, WeekState
 from .core.weekplan import build_week_plan, sunday_of
-from .runner import locate_proof, run_attach, run_draft, run_watch_week
+from .runner import current_targets, locate_proof, run_attach, run_draft, run_watch_week
 
 
 # Often enough to outlast any plausible session timeout, rare enough to be invisible. It runs on
@@ -182,12 +182,12 @@ def _billable_by_week(paths, config, records, emit=None) -> dict:
     return out
 
 
-def _snapshots(records, subs, billable, now, target_week) -> list[WeekSnapshot]:
-    """The managed working set for planning: the current target week (for a possible DRAFT) plus
+def _snapshots(records, subs, billable, now, targets) -> list[WeekSnapshot]:
+    """The managed working set for planning: the target weeks (for a possible DRAFT) plus
     every week that already has a submission (for attach / re-check / watch). Old, unmanaged weeks
     are excluded so the bot never auto-drafts ancient empty weeks."""
     by_week = {r.week_start: r for r in records}
-    managed = {target_week} | set(subs.keys())
+    managed = set(targets) | set(subs.keys())
     snaps: list[WeekSnapshot] = []
     for wk in sorted(managed):
         rec = by_week.get(wk)
@@ -244,13 +244,18 @@ def run_tick(paths: DataPaths, config: Config, *, cdp_url: str, notifier, log,
 
     store = JsonSubmissionStore(paths.submissions_json)
     approval_cfg = ApprovalConfig.from_dict(config.approval)
-    target_week = sunday_of(date.today()) - timedelta(days=7)
+    try:
+        targets = current_targets(paths, config)
+    except Exception as e:
+        targets = [sunday_of(date.today()) - timedelta(days=7)]
+        emit("warn", f"can't tell if this week is ready early ({type(e).__name__}: {e}) — "
+                     f"looking at last week only.")
 
     driving_chrome = False
     if not paused:
         try:
             _sense_and_act(paths, config, store, approval_cfg, health, odrv, runtime, now,
-                           target_week, cdp_url=cdp_url, emit=emit)
+                           targets, cdp_url=cdp_url, emit=emit)
         except Exception as e:  # a whole-tick guard; the loop must survive any single tick
             emit("error", f"tick failed: {type(e).__name__}: {e}")
         driving_chrome = runtime.get("_drove_chrome", False)
@@ -262,7 +267,7 @@ def run_tick(paths: DataPaths, config: Config, *, cdp_url: str, notifier, log,
     # `emit` is passed only here: this runs exactly once per tick (even when paused), so a
     # persistent bank-holiday/SSL failure warns once a tick instead of three times.
     billable = _billable_by_week(paths, config, records, emit)
-    snaps = _snapshots(records, subs, billable, now, target_week)
+    snaps = _snapshots(records, subs, billable, now, targets)
 
     if not paused:
         _notify(snaps, runtime, now, notifier, emit)
@@ -284,7 +289,8 @@ def run_tick(paths: DataPaths, config: Config, *, cdp_url: str, notifier, log,
     }
     if records:
         view = build_view(records, config, paths, submissions=subs,
-                          billable_by_week=billable, now=now, bot=bot_block)
+                          billable_by_week=billable, now=now, bot=bot_block,
+                          target_weeks=targets)
         write_view(view, paths.view_json)
 
     save_runtime(paths, runtime)
@@ -292,7 +298,7 @@ def run_tick(paths: DataPaths, config: Config, *, cdp_url: str, notifier, log,
 
 
 def _sense_and_act(paths, config, store, approval_cfg, health: HealthReport, odrv,
-                   runtime, now, target_week, *, cdp_url, emit) -> None:
+                   runtime, now, targets, *, cdp_url, emit) -> None:
     """SENSE Outlook (every tick) → SENSE/ACT portal (event-driven). Mutates the ledger + portal
     only through the guarded runners. Records what it touched into `runtime`."""
     # --- SENSE: Outlook (background-safe) --------------------------------------------------
@@ -312,7 +318,7 @@ def _sense_and_act(paths, config, store, approval_cfg, health: HealthReport, odr
     records = CsvWeekCache(paths.csv_path).read()
     subs = store.all_by_week()
     billable = _billable_by_week(paths, config, records)
-    snaps = _snapshots(records, subs, billable, now, target_week)
+    snaps = _snapshots(records, subs, billable, now, targets)
 
     last_poll = {date.fromisoformat(k): datetime.fromisoformat(v)
                  for k, v in runtime.get("last_portal_poll", {}).items()}
@@ -347,7 +353,7 @@ def _sense_and_act(paths, config, store, approval_cfg, health: HealthReport, odr
         records = CsvWeekCache(paths.csv_path).read()
         subs = store.all_by_week()
         billable = _billable_by_week(paths, config, records)
-        snaps = _snapshots(records, subs, billable, now, target_week)
+        snaps = _snapshots(records, subs, billable, now, targets)
         plan = plan_tick(snaps, now=now, last_portal_poll=last_poll, force_full_sweep=False)
 
         leave = ConfigLeaveProvider.from_config(config)

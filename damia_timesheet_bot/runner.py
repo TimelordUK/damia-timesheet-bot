@@ -17,11 +17,18 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from .adapters.email.outlook_com import SCREENSHOT_CID
+from .adapters.holidays.uk_govuk import UkGovUkHolidayProvider
+from .adapters.leave.config_ledger import ConfigLeaveProvider
 from .core.classify import classify_reply, extract_new_text
 from .core.decide import Decision, DecisionKind, decide_week
 from .core.models import Day, Submission, SubmissionStatus, Week, WeekRecord
 from .core.tracking import new_tracking_id
-from .core.weekplan import approval_body_html, approval_subject
+from .core.weekplan import (
+    approval_body_html,
+    approval_subject,
+    early_submission_note,
+    target_weeks,
+)
 
 
 @dataclass
@@ -34,6 +41,12 @@ class ActionResult:
     def log(self, msg: str) -> "ActionResult":
         self.messages.append(msg)
         return self
+
+
+def current_targets(paths, config) -> list[date]:
+    """`target_weeks` for today, from the contractor's own ledger and the bank holidays."""
+    return target_weeks(date.today(), UkGovUkHolidayProvider(cache_dir=paths.root / "holidays"),
+                        ConfigLeaveProvider.from_config(config))
 
 
 # --------------------------------------------------------------------- portal decide/fill
@@ -121,13 +134,16 @@ def run_draft(paths, config, drv, email_drv, plan, submission, store, *,
     # Stable per-week thread correlator: reuse the existing id on a re-draft; only mint for a new week.
     tracking_id = submission.tracking_id if submission is not None else new_tracking_id(date.today())
     subject = approval_subject(plan, tracking_id)
-    body = approval_body_html(plan, config.name, SCREENSHOT_CID, img_width=img_width)
+    note = early_submission_note(plan, date.today())
+    body = approval_body_html(plan, config.name, SCREENSHOT_CID, img_width=img_width, note=note)
 
     paths.ensure_proofs()
     shot_path = paths.proofs_dir / f"request_{plan.week_start.isoformat()}_{tracking_id.split('-')[-1]}.png"
     shot_path.write_bytes(png)
     r.log(f"tracking id: {tracking_id}  to: {', '.join(approvers)}")
     r.log(f"subject: {subject}")
+    if note:
+        r.log(f"note: {note}")
 
     if dry_run:
         return r.log("--dry-run: would create the above as an Outlook DRAFT. Outlook untouched.")

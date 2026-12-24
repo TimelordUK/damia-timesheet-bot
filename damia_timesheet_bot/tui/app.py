@@ -14,7 +14,7 @@ The bot is passive: it reports state, it never sends and never submits.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from textual.app import App, ComposeResult
@@ -53,7 +53,10 @@ def compute_view(paths: DataPaths) -> dict | None:
         records = CsvWeekCache(paths.csv_path).read()
         if records:
             subs = JsonSubmissionStore(paths.submissions_json).all_by_week()
-            view = build_view(records, config, paths, submissions=subs)
+            # Which weeks are ready early needs the bank holidays, and that can hit the network, so
+            # take it from the last written view. It can't go stale: a ready week stays ready.
+            ready = [date.fromisoformat(w) for w in (persisted or {}).get("target_weeks", [])]
+            view = build_view(records, config, paths, submissions=subs, target_weeks=ready)
             if persisted and "bot" in persisted:
                 view["bot"] = persisted["bot"]   # the loop owns the bot block; keep it fresh
             return view
