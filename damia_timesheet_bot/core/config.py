@@ -42,7 +42,8 @@ leave: []
 
 # How to recognise a manager's approval reply. Conservative on purpose: a reply is only an
 # approval if, once quoted history is stripped, it is SHORT (<= max_words) and contains an
-# approval keyword. Anything longer (e.g. "did you not take Monday off?") is treated as a
+# approval keyword. Thanks and greetings ("Merry Christmas") don't count towards max_words.
+# Anything longer (e.g. "did you not take Monday off?") is treated as a
 # query and the week is flagged for manual handling — the bot never assumes.
 approval:
   keywords: [approved, approve, approval, ok, okay, yes, agreed, confirmed, fine]
