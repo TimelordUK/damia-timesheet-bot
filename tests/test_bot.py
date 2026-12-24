@@ -566,3 +566,59 @@ def test_the_board_keeps_an_early_week_from_the_written_view(tmp_path):
     view = tui.compute_view(paths)
     assert view["focus"] == "2026-12-20"
     assert "2026-12-20" in view["target_weeks"]
+
+
+# --- approval replies ------------------------------------------------------
+
+import pytest
+
+from damia_timesheet_bot.adapters.state.submission_store import JsonSubmissionStore
+from damia_timesheet_bot.core.classify import ApprovalConfig, classify_reply
+from damia_timesheet_bot.core.models import Submission, SubmissionStatus
+from damia_timesheet_bot.runner import run_watch_week
+
+
+@pytest.mark.parametrize("text", [
+    "Approved", "Approved. Merry Christmas", "Approved thanks", "Approved.\n\nHappy New Year!",
+    "Approved. Merry Christmas and a Happy New Year", "Ok, have a great break",
+    "Approved, thank you. Season\u2019s greetings",
+])
+def test_approval_with_a_greeting_is_still_an_approval(text):
+    assert classify_reply(text).is_approval
+
+
+@pytest.mark.parametrize("text", [
+    "Not approved", "Not approved. Merry Christmas", "Don\u2019t approve", "Approved?",
+    "Merry Christmas", "Did you not take Monday off? Merry Christmas",
+    "Approved Monday to Wednesday only. Merry Christmas",
+])
+def test_a_greeting_never_turns_a_query_into_an_approval(text):
+    assert not classify_reply(text).is_approval
+
+
+class _Mailbox:
+    def __init__(self, body): self.body = body
+    def find_sent_original(self, tid): return _T0
+    def find_drafts_by_tracking_id(self, tid): return []
+    def find_by_tracking_id(self, tid): return ["m1"]
+    def render_proof(self, mid, out, *, cdp_url=None): out.write_bytes(b"png")
+
+    def reply_summary(self, mid):
+        return {"entry_id": mid, "is_reply": True, "body": self.body, "sender_smtp": "x",
+                "received": ""}
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("Approved. Merry Christmas", SubmissionStatus.APPROVED),
+    ("Did you not take Monday off?", SubmissionStatus.NEEDS_ATTENTION),
+])
+def test_a_flagged_week_recovers_only_on_an_approval(tmp_path, body, expected):
+    paths = _paths(tmp_path)
+    store = JsonSubmissionStore(paths.submissions_json)
+    s = Submission("TS:20261224-aaaaaaaa", _XMAS_WK, SubmissionStatus.NEEDS_ATTENTION, _T0, _T0)
+    assert s.status.awaits_approval
+    store.put(s)
+    res = run_watch_week(paths=paths, store=store, drv=_Mailbox(body), s=s,
+                         approval_cfg=ApprovalConfig(), portal_status={}, cdp_url=None)
+    assert store.get_by_week(_XMAS_WK).status is expected
+    assert res.changed is (expected is SubmissionStatus.APPROVED)

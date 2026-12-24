@@ -468,7 +468,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
             print("No submissions to redo.")
             return 0
     else:
-        work = [s for s in store.list_recent(weeks=args.weeks) if s.status.is_in_flight]
+        work = [s for s in store.list_recent(weeks=args.weeks) if s.status.awaits_approval]
         if not work:
             print("No in-flight submissions to check.  "
                   "(use --force [--week DATE] to redo the latest / a specific week.)")

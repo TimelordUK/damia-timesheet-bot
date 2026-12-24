@@ -85,7 +85,8 @@ approver_emails:
 leave: []
 
 # How a reply counts as approval. Conservative: a reply is APPROVED only if (after stripping
-# quoted history) it is <= max_words AND contains a keyword. Anything longer -> manual.
+# quoted history) it is <= max_words AND contains a keyword. Thanks and
+# greetings ("Merry Christmas") don't count as words. Anything longer -> manual.
 approval:
   keywords: [approved, approve, approval, ok, okay, yes, agreed, confirmed, fine]
   max_words: 2

@@ -305,7 +305,7 @@ def _sense_and_act(paths, config, store, approval_cfg, health: HealthReport, odr
     portal_status = {r.week_start: (r.status or "").lower()
                      for r in CsvWeekCache(paths.csv_path).read()}
     if health.outlook.ok and odrv is not None:
-        for s in [x for x in store.list_recent(weeks=12) if x.status.is_in_flight]:
+        for s in [x for x in store.list_recent(weeks=12) if x.status.awaits_approval]:
             res = run_watch_week(paths=paths, store=store, drv=odrv, s=s,
                                  approval_cfg=approval_cfg, portal_status=portal_status,
                                  cdp_url=cdp_url, dry_run=False, render=health.render.ok)

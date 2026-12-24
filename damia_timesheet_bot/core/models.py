@@ -96,6 +96,12 @@ class SubmissionStatus(str, Enum):
         """True while a draft exists or we're awaiting a reply — the bot must NOT re-draft."""
         return self in (SubmissionStatus.EMAIL_DRAFTED, SubmissionStatus.AWAITING_APPROVAL)
 
+    @property
+    def awaits_approval(self) -> bool:
+        """True while an approval reply would move the week on. Includes a queried week: the
+        manager may approve once the question is answered."""
+        return self.is_in_flight or self is SubmissionStatus.NEEDS_ATTENTION
+
 
 @dataclass
 class Submission:

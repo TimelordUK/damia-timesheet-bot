@@ -316,7 +316,7 @@ def run_watch_week(*, paths, store, drv, s, approval_cfg, portal_status: dict,
             return r.log(f"APPROVED by {approved['sender_smtp']} but proof not rendered "
                          f"(Chrome/CDP down?) — leaving in-flight to retry when it's back up.")
         r.log(f"APPROVED by {approved['sender_smtp']} ({approved['received']}).")
-        if s.status.is_in_flight:
+        if s.status.awaits_approval:
             store.mark_status(s.tracking_id, SubmissionStatus.APPROVED)
             r.changed = True
             r.state_hint = SubmissionStatus.APPROVED.value
